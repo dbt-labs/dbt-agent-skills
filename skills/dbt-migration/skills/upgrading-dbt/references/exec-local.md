@@ -116,6 +116,17 @@ or an attempt to move a resolved issue (`fixed` / `applied` /
 `handled-by-autofix` / `flag-set`) to `skipped-not-present` — see Step 8 in
 SKILL.md for why that transition is always a mistake.
 
+`--issue-id` also takes a comma-separated list, which sets the same status (and
+the same `--note`, if given) on every issue in it. Use it in the Step 3 detection
+sweep: record all the `skipped-not-present` verdicts in one call, not one call per
+issue. Record each `detected` issue in its own call, with its own note. A list
+takes no `--files`, and the call writes nothing if one id is refused.
+
+```bash
+uv run --with pyyaml python "$SKILL_DIR/scripts/tools.py" set-status --project-dir "$PROJECT" \
+  --issue-id 1_3_001,1_3_002,1_4_001 --status skipped-not-present
+```
+
 ### `list-issues`
 ```bash
 uv run --with pyyaml python "$SKILL_DIR/scripts/tools.py" list-issues --project-dir "$PROJECT" \
@@ -166,6 +177,14 @@ which reads like a project error and is not one. The credentials in that profile
 are fake by design — `dbt parse` never connects, so there is nothing here to ask
 the customer for, and a real profile would risk parse-time introspection reaching
 an actual warehouse.
+
+**Packages are installed for you.** When the project has `packages.yml` or
+`dependencies.yml` and no installed packages, the operation runs `dbt deps` with
+dbt 1.12 first. It deletes a `package-lock.yml` that it created, so the project
+stays as it was. If `dbt deps` fails, the result has `"ok": null` and
+`"stage": "deps"`: the gate did not run. That is a problem of the environment, not
+of an issue fix. Do not change the project for it. Set `parse` to `failed`, with
+the `dbt deps` error in the note, and tell the user.
 
 ### `jobs-file`
 
