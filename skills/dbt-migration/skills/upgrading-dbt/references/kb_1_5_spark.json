@@ -2,7 +2,7 @@
   "from_version": "1.5",
   "warehouse": "spark",
   "target_version": "1.12",
-  "count": 30,
+  "count": 31,
   "issues": [
     {
       "issue_id": "1_5_001",
@@ -451,6 +451,26 @@
         "fixing": "Pin the flag via `tools.py set-flag --issue-id 1_9_003`. No project code changes.\nOnly pin it when inline generic-test arguments are present."
       },
       "_path": "kb/core/1_9_003.yaml"
+    },
+    {
+      "issue_id": "1_9_004",
+      "sort_order": 7004,
+      "change": "custom keys in a config must be moved under `meta`",
+      "action": "Move each config key that dbt does not know (for example `owner`, `sla_hours` or `contains_pii`) under `meta`, and update every in-repo place that reads it.",
+      "category": "Deprecated",
+      "component": "core",
+      "adapter_type": null,
+      "impact": "dbt 1.10 deprecates custom keys at the top level of a config (CustomKeyInConfigDeprecation). The project still runs, but `dbt parse --warn-error` fails, and dbt v2 does not accept these keys. A key moved under `meta` is read with `config.get('meta')` instead of `config.get('<key>')`.",
+      "from_version": "1.9",
+      "to_version": "1.10",
+      "automation_type": "agentic",
+      "out_of_repo_risk": false,
+      "environment_change": false,
+      "context": {
+        "detection": "- Applies only if a config sets a key that is not a dbt config for this project's adapter.\n- Look in three places:\n  - `dbt_project.yml`: `+<key>` entries under `models:`, `seeds:`, `snapshots:`, `tests:`/`data_tests:`, `sources:`.\n  - YAML property files: the `config:` block of each model, seed, snapshot, source or test.\n  - SQL files: the arguments of `{{ config(...) }}`.\n- A key is custom when it is not a dbt config and not a config of the adapter\n  (for example `transient` and `cluster_by` are Snowflake configs, not custom keys).\n  If you are not sure, do not mark it: the Step 7 parse names every custom key\n  (CustomKeyInConfigDeprecation, with the file and the key).\n- Keys already under `meta`, `docs`, `grants`, `persist_docs` or another dbt\n  config that takes a dictionary are not custom.\n- No custom key -> skipped-not-present.",
+        "fixing": "- Move each custom key under `meta`, at the same level:\n  - `dbt_project.yml`: `+owner: x` becomes `+meta: {owner: x}`. Merge into an existing `+meta`.\n  - YAML `config:` block: `sla_hours: 24` becomes `meta: {sla_hours: 24}`. Merge into an existing `meta`.\n  - `{{ config(...) }}`: `contains_pii=false` becomes `meta={'contains_pii': false}`. Merge into an existing `meta=`.\n- Keep the value and its type exactly as they are.\n- Find the in-repo code that reads a moved key (macros, hooks, models), for example\n  `config.get('owner')`, `config.require('owner')` or `model.config.owner`. Change it to\n  read from meta, for example `config.get('meta', {}).get('owner')`. Record each file in\n  `--files`.\n- Tools outside the repository can read the old key from `manifest.json`\n  (`config.<key>`), for example a data catalog. Name the moved keys in the issue note so\n  the user can check those tools.\n- Verify with the Step 7 parse: it must report no CustomKeyInConfigDeprecation."
+      },
+      "_path": "kb/core/1_9_004.yaml"
     },
     {
       "issue_id": "1_10_001",

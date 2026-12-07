@@ -163,6 +163,7 @@ These skills are typically used once during a migration project rather than in e
 | `migrating-dbt-core-to-v2` | Migrate dbt projects from dbt Core to dbt v2 |
 | `migrating-dbt-project-across-platforms` | Migrate dbt projects across data platforms |
 | `upgrading-dbt` | Upgrade a dbt-core v1 project (1.3-1.7) to the latest dbt, applying breaking, behavior, and deprecated changes |
+| `upgrading-dbt-to-v2` | Migrate a dbt v1 project (1.3 or later) to dbt v2 in one run, through dbt 1.12 for 1.3-1.7 (local, for the dbt VS Code extension) |
 
 ## Prerequisites
 

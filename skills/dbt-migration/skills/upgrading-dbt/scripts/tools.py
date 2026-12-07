@@ -394,34 +394,52 @@ def cmd_set_status(args) -> int:
     if args.status not in VALID_STATUSES:
         print(f"invalid status {args.status!r}; valid: {sorted(VALID_STATUSES)}", file=sys.stderr)
         return 2
+    # A comma-separated list sets the same status on many issues in one call: the
+    # detection sweep marks most issues `skipped-not-present`, and one call per issue
+    # costs a tool call each. Files belong to one issue, so a list takes no --files.
+    issue_ids = [i.strip() for i in args.issue_id.split(",") if i.strip()]
+    if not issue_ids:
+        print("--issue-id is empty", file=sys.stderr)
+        return 2
+    if len(issue_ids) > 1 and args.files:
+        print("--files needs a single --issue-id: changed files belong to one issue",
+              file=sys.stderr)
+        return 2
     data = _load_results(project)
-    rec = data.get(args.issue_id)
-    if rec is None:
-        print(f"issue_id {args.issue_id} not in results (run init-results first)", file=sys.stderr)
-        return 2
-    # A resolved issue cannot become "not present". Re-detection (Step 8) exists
-    # to confirm that fixes hold, and a fix that worked is *supposed* to stop
-    # detecting — so re-applying Step 3's "not present -> skipped-not-present"
-    # mapping there silently erases the work: the record loses its files, and the
-    # report goes on to say "No changes were required" over a real edit.
-    # Refused here rather than left to the agent to notice, because by the time
-    # it is visible the evidence of the fix is already gone.
-    current = rec.get("status", "pending")
-    if args.status == "skipped-not-present" and current in RESOLVED_STATUSES:
-        print(
-            f"refusing {args.issue_id}: {current} -> skipped-not-present. A resolved issue no "
-            "longer detecting is the fix being confirmed, not the issue being absent. Leave the "
-            f"status at {current}; if the fix genuinely did not hold, set 'detected' or 'failed'.",
-            file=sys.stderr,
-        )
-        return 2
-    rec["status"] = args.status
-    if args.files:
-        rec["files_changed"] = [f for f in args.files.split(",") if f]
-    if args.note is not None:
-        rec["notes"] = args.note
+    # Every id is checked before anything is written, so a refused id leaves the
+    # whole call undone rather than half applied.
+    for issue_id in issue_ids:
+        rec = data.get(issue_id)
+        if rec is None:
+            print(f"issue_id {issue_id} not in results (run init-results first)", file=sys.stderr)
+            return 2
+        # A resolved issue cannot become "not present". Re-detection (Step 8) exists
+        # to confirm that fixes hold, and a fix that worked is *supposed* to stop
+        # detecting — so re-applying Step 3's "not present -> skipped-not-present"
+        # mapping there silently erases the work: the record loses its files, and the
+        # report goes on to say "No changes were required" over a real edit.
+        # Refused here rather than left to the agent to notice, because by the time
+        # it is visible the evidence of the fix is already gone.
+        current = rec.get("status", "pending")
+        if args.status == "skipped-not-present" and current in RESOLVED_STATUSES:
+            print(
+                f"refusing {issue_id}: {current} -> skipped-not-present. A resolved issue no "
+                "longer detecting is the fix being confirmed, not the issue being absent. Leave "
+                f"the status at {current}; if the fix genuinely did not hold, set 'detected' or "
+                "'failed'.",
+                file=sys.stderr,
+            )
+            return 2
+    for issue_id in issue_ids:
+        rec = data[issue_id]
+        rec["status"] = args.status
+        if args.files:
+            rec["files_changed"] = [f for f in args.files.split(",") if f]
+        if args.note is not None:
+            rec["notes"] = args.note
     _write_results(project, data)
-    print(f"{args.issue_id} -> {args.status}")
+    for issue_id in issue_ids:
+        print(f"{issue_id} -> {args.status}")
     return 0
 
 
@@ -744,6 +762,39 @@ def _ensure_profiles_dir(project: Path, stack, adapter: str | None = None) -> st
     return str(tmp)
 
 
+PACKAGE_FILES = ("packages.yml", "dependencies.yml")
+LOCK_FILE = "package-lock.yml"
+
+
+def _packages_missing(project: Path) -> bool:
+    """True when the project declares packages but none are installed. `dbt parse`
+    then fails with "dbt expects N package(s) ... but found only 0", which says
+    nothing about the project: nothing ran `dbt deps` in this checkout yet."""
+    if not any((project / f).exists() for f in PACKAGE_FILES):
+        return False
+    installed = project / "dbt_packages"
+    return not installed.is_dir() or not any(installed.iterdir())
+
+
+def _install_packages(dbt_bin: str, project: Path, profiles_dir: str) -> dict:
+    """Run `dbt deps` so the parse gate can read the project's packages.
+
+    `dbt_packages/` is dbt's own regenerable output, so writing it is not a project
+    change. `package-lock.yml` is: dbt 1.7 and later write it on every install, and it
+    pins versions. A lock file this command created is deleted again, so the gate
+    leaves the project as it found it. An existing lock file is the project's own and
+    is used as is."""
+    lock = project / LOCK_FILE
+    had_lock = lock.exists()
+    proc = subprocess.run(
+        [dbt_bin, "deps", "--profiles-dir", profiles_dir, "--no-version-check"],
+        cwd=str(project), capture_output=True, text=True,
+    )
+    if not had_lock and lock.exists():
+        lock.unlink()
+    return {"ok": proc.returncode == 0, "output": (proc.stdout + proc.stderr)[-2000:]}
+
+
 def cmd_parse(args) -> int:
     import contextlib
     project = Path(args.project_dir).resolve()
@@ -757,6 +808,21 @@ def cmd_parse(args) -> int:
         profiles_dir = _ensure_profiles_dir(
             project, stack, args.adapter if args.adapter != "none" else None
         )
+        if _packages_missing(project):
+            deps = _install_packages(dbt_bin, project, profiles_dir)
+            if not deps["ok"]:
+                # Not a parse result: the gate could not run. Said apart from a parse
+                # failure, so the agent does not try to fix the project for it.
+                print(json.dumps({
+                    "ok": None,
+                    "stage": "deps",
+                    "reason": "dbt deps failed, so the parse gate could not run. This is a "
+                              "problem of the environment (network, a private package, a "
+                              "package that does not support dbt "
+                              f"{TARGET_VERSION}), not of an issue fix.",
+                    "output": deps["output"],
+                }, indent=2))
+                return 2
         cmd = [dbt_bin, "parse", "--profiles-dir", profiles_dir, "--no-version-check"]
         if args.warn_error:
             cmd.append("--warn-error")
@@ -990,7 +1056,8 @@ def main() -> int:
 
     ss = sub.add_parser("set-status")
     ss.add_argument("--project-dir", required=True)
-    ss.add_argument("--issue-id", required=True)
+    ss.add_argument("--issue-id", required=True,
+                    help="one issue id, or a comma-separated list for the same status")
     ss.add_argument("--status", required=True)
     ss.add_argument("--files", default=None, help="comma-separated repo-relative paths")
     ss.add_argument("--note", default=None)
